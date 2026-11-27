@@ -32,6 +32,7 @@ const GOOGLE_SHEET_URL = `https://docs.google.com/spreadsheets/d/${GOOGLE_SHEET_
 const DATA_DIR = path.join(process.cwd(), 'data');
 const RAW_DUMP_FILE = path.join(DATA_DIR, 'live_raw_dump.json');
 const CACHE_FILE = path.join(DATA_DIR, 'live_sheets_cache.json');
+const PUBLIC_CACHE_FILE = path.join(process.cwd(), 'public', 'live_sheets_cache.json');
 const ATTACHED_SLI_CSV = path.join(
   process.cwd(),
   'public',
@@ -500,6 +501,7 @@ function initCacheOnBoot() {
           rawDump.fetchedAt
         );
         fs.writeFileSync(CACHE_FILE, JSON.stringify(cachedPayload, null, 2));
+        fs.writeFileSync(PUBLIC_CACHE_FILE, JSON.stringify(cachedPayload, null, 2));
         console.log(
           `Initialized live cache from raw dump: ${cachedPayload.joRecords.length} JO records.`
         );
@@ -560,6 +562,7 @@ async function syncLiveGoogleSheets(): Promise<LiveSheetPayload> {
         () => {}
       );
       fs.writeFile(CACHE_FILE, JSON.stringify(payload, null, 2), () => {});
+      fs.writeFile(PUBLIC_CACHE_FILE, JSON.stringify(payload, null, 2), () => {});
 
       return payload;
     } catch (err) {

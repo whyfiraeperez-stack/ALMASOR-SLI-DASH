@@ -46,6 +46,7 @@ import { ProvinceMtdAndRunRateSection } from './components/ProvinceMtdAndRunRate
 import { InhouseMsaVendorSection } from './components/InhouseMsaVendorSection';
 import { TrajectoryAndExplorerSection } from './components/TrajectoryAndExplorerSection';
 import { GenerateReportModal } from './components/GenerateReportModal';
+import { syncLiveGoogleSheetsInBrowser } from './utils/googleSheetClient';
 
 type NavView = 'all' | 'monthly_matrix' | 'province_runrate' | 'vendor_sli' | 'jo_explorer';
 
@@ -75,6 +76,7 @@ export default function App() {
   const [cutoffDate, setCutoffDate] = useState<string>('ALL');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const hasLoadedRecordsRef = useRef<boolean>(false);
 
   // Keep <html> dark class synced
   useEffect(() => {
@@ -94,7 +96,8 @@ export default function App() {
   }, []);
 
   const applyPayload = useCallback((data: LiveSheetPayload) => {
-    if (Array.isArray(data.joRecords)) {
+    if (Array.isArray(data.joRecords) && data.joRecords.length > 0) {
+      hasLoadedRecordsRef.current = true;
       setJoRecords(data.joRecords);
       const months = Array.from(new Set(data.joRecords.map((r) => r.monthActivated).filter(Boolean)));
       if (data.reportingMonth && months.includes(data.reportingMonth)) {
@@ -112,29 +115,77 @@ export default function App() {
     if (data.lastSynced) setLastSynced(data.lastSynced);
   }, []);
 
+  // Helper to fetch JSON safely (verifies response is JSON, not Cloudflare SPA HTML fallback)
+  const fetchJsonSafely = useCallback(async (url: string): Promise<LiveSheetPayload | null> => {
+    try {
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) return null;
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('text/html')) return null;
+      const data = await res.json();
+      if (data && Array.isArray(data.joRecords) && data.joRecords.length > 0) {
+        return data as LiveSheetPayload;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const fetchLiveSheetData = useCallback(
     async (forceRefresh = false) => {
       if (forceRefresh) setSyncing(true);
       try {
+        // Step 1: On initial boot, load bundled static snapshot (/live_sheets_cache.json) or /api/live-data immediately
+        // so Cloudflare Workers / Pages never starts with 0 records while live Google Sheet query is in flight.
+        if (!hasLoadedRecordsRef.current && !forceRefresh) {
+          const fastSnapshot =
+            (await fetchJsonSafely('/api/live-data')) ||
+            (await fetchJsonSafely('/live_sheets_cache.json'));
+          if (fastSnapshot) {
+            applyPayload(fastSnapshot);
+            setLoading(false);
+          }
+        }
+
+        // Step 2: Sync live directly from Google Sheets in the browser (works on Cloudflare Workers, Vercel, and AI Studio)
+        try {
+          const liveBrowserData = await syncLiveGoogleSheetsInBrowser(sliDailyPivot);
+          if (liveBrowserData && liveBrowserData.joRecords.length > 0) {
+            applyPayload(liveBrowserData);
+            if (forceRefresh) {
+              showNotice(
+                `Synchronized ${liveBrowserData.joRecords.length} activated JO records live from Google Sheets.`
+              );
+            }
+            return;
+          }
+        } catch (browserSyncErr) {
+          console.warn('Direct browser GViz sync fallback:', browserSyncErr);
+        }
+
+        // Step 3: Fallback to backend API or bundled static cache if direct browser sync was blocked
         const endpoint = forceRefresh ? '/api/live-data?force=1' : '/api/live-data';
-        const res = await fetch(endpoint, { cache: 'no-store' });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data: LiveSheetPayload = await res.json();
-        applyPayload(data);
-        if (forceRefresh) {
-          showNotice(`Synchronized ${data.joRecords?.length || 0} activated JO records from Google Sheets.`);
+        const apiOrStaticData =
+          (await fetchJsonSafely(endpoint)) ||
+          (await fetchJsonSafely('/live_sheets_cache.json'));
+
+        if (apiOrStaticData) {
+          applyPayload(apiOrStaticData);
+          if (forceRefresh) {
+            showNotice(
+              `Synchronized ${apiOrStaticData.joRecords.length} activated JO records from Google Sheets.`
+            );
+          }
         }
       } catch (err: any) {
         console.error('Failed to load live data:', err);
-        if (forceRefresh) {
-          showNotice('Served cached snapshot while Google Sheet sync completes.');
-        }
       } finally {
         setLoading(false);
         setSyncing(false);
       }
     },
-    [applyPayload, showNotice]
+    [applyPayload, fetchJsonSafely, showNotice, sliDailyPivot]
   );
 
   useEffect(() => {
@@ -391,18 +442,28 @@ export default function App() {
       }
 
       if (parsedRecords.length > 0) {
-        const res = await fetch('/api/custom-records', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            joRecords: parsedRecords,
-            sourceName: `Imported: ${file.name}`,
-          }),
-        });
-        if (res.ok) {
-          const updated: LiveSheetPayload = await res.json();
-          applyPayload(updated);
-          showNotice(`Imported ${parsedRecords.length} JO records from ${file.name}.`);
+        hasLoadedRecordsRef.current = true;
+        setJoRecords(parsedRecords);
+        setSourceName(`Imported: ${file.name}`);
+        setLastSynced(new Date().toISOString());
+        showNotice(`Imported ${parsedRecords.length} JO records from ${file.name}.`);
+
+        try {
+          const res = await fetch('/api/custom-records', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              joRecords: parsedRecords,
+              sourceName: `Imported: ${file.name}`,
+            }),
+          });
+          const ct = res.headers.get('content-type') || '';
+          if (res.ok && ct.includes('application/json')) {
+            const updated: LiveSheetPayload = await res.json();
+            applyPayload(updated);
+          }
+        } catch {
+          // Static deployment on Cloudflare Workers: client state is already updated
         }
       } else {
         showNotice('Could not find valid JO ACTIVATED rows in the uploaded file.');
