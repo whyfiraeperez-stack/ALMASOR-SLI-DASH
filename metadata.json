@@ -1,0 +1,6 @@
+{
+  "name": "ALMASOR SLI & Sales Performance Hub",
+  "description": "Real-time sales, job order activation, province MTD vs target, vendor channel, and run-rate analytics dashboard for Albay, Masbate, and Sorsogon.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
