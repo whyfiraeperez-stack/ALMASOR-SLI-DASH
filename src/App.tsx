@@ -46,6 +46,7 @@ import { ProvinceMtdAndRunRateSection } from './components/ProvinceMtdAndRunRate
 import { InhouseMsaVendorSection } from './components/InhouseMsaVendorSection';
 import { TrajectoryAndExplorerSection } from './components/TrajectoryAndExplorerSection';
 import { GenerateReportModal } from './components/GenerateReportModal';
+import { DailyActivatedByDatePanel } from './components/DailyActivatedByDatePanel';
 import { syncLiveGoogleSheetsInBrowser } from './utils/googleSheetClient';
 
 type NavView = 'all' | 'monthly_matrix' | 'province_runrate' | 'vendor_sli' | 'jo_explorer';
@@ -202,21 +203,42 @@ export default function App() {
     [joRecords]
   );
 
-  // Available closing dates for the selected month
-  const availableDates = useMemo(() => {
-    const set = new Set<string>();
+  // Available closing dates and daily counts for the selected month (sorted newest to oldest)
+  const dailyDateOptions = useMemo(() => {
+    const map = new Map<
+      string,
+      { iso: string; label: string; total: number; inhouse: number; msa: number }
+    >();
     for (const r of joRecords) {
       if (selectedMonth !== 'ALL' && r.monthActivated !== selectedMonth) continue;
-      if (r.closingDate) set.add(r.closingDate);
-    }
-    return Array.from(set).sort();
-  }, [joRecords, selectedMonth]);
+      if (selectedProvince !== 'ALL' && r.province !== selectedProvince) continue;
+      if (selectedVendorType !== 'ALL' && r.vendorType !== selectedVendorType) continue;
+      if (selectedPackage !== 'ALL' && r.packageType !== selectedPackage) continue;
+      if (!r.closingDate) continue;
 
-  // Records filtered by Month Activated and Closing Date Cutoff
+      let entry = map.get(r.closingDate);
+      if (!entry) {
+        entry = {
+          iso: r.closingDate,
+          label: r.closingDateRaw || r.closingDate,
+          total: 0,
+          inhouse: 0,
+          msa: 0,
+        };
+        map.set(r.closingDate, entry);
+      }
+      entry.total += 1;
+      if (r.vendorType === 'INHOUSE') entry.inhouse += 1;
+      else entry.msa += 1;
+    }
+    return Array.from(map.values()).sort((a, b) => b.iso.localeCompare(a.iso));
+  }, [joRecords, selectedMonth, selectedProvince, selectedVendorType, selectedPackage]);
+
+  // Records filtered by Month Activated and Activated by Date (Closing Date)
   const monthScopedRecords = useMemo(() => {
     return joRecords.filter((r) => {
       if (selectedMonth !== 'ALL' && r.monthActivated !== selectedMonth) return false;
-      if (cutoffDate !== 'ALL' && r.closingDate && r.closingDate > cutoffDate) return false;
+      if (cutoffDate !== 'ALL' && r.closingDate !== cutoffDate) return false;
       return true;
     });
   }, [joRecords, selectedMonth, cutoffDate]);
@@ -735,20 +757,22 @@ export default function App() {
               </select>
             </div>
 
-            {/* 5. Closing Date Cutoff */}
+            {/* 5. Activated by Date (Daily) */}
             <div>
               <label className="block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1">
-                Closing Date Cutoff
+                Activated by Date (Daily)
               </label>
               <select
                 value={cutoffDate}
                 onChange={(e) => setCutoffDate(e.target.value)}
                 className="w-full px-3 py-2 text-xs font-medium rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-none focus:border-teal-500"
               >
-                <option value="ALL">Full Month-to-Date ({availableDates.length} Active Days)</option>
-                {availableDates.map((d) => (
-                  <option key={d} value={d}>
-                    Up to {d}
+                <option value="ALL">
+                  All Dates in {selectedMonth === 'ALL' ? 'All Months' : selectedMonth} ({dailyDateOptions.length} Active Days)
+                </option>
+                {dailyDateOptions.map((d) => (
+                  <option key={d.iso} value={d.iso}>
+                    {d.label} — {formatCount(d.total)} Activated ({d.inhouse} Inhouse · {d.msa} MSA)
                   </option>
                 ))}
               </select>
@@ -759,7 +783,8 @@ export default function App() {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 pt-4 border-t border-slate-200 dark:divide-slate-800">
             <div className="py-2 sm:px-4 first:pl-0">
               <div className="text-xs text-slate-500 dark:text-slate-400">
-                Activated JOs ({selectedProvince === 'ALL' ? 'ALMASOR' : selectedProvince})
+                Activated JOs ({selectedProvince === 'ALL' ? 'ALMASOR' : selectedProvince}
+                {cutoffDate !== 'ALL' ? ` · ${cutoffDate}` : ''})
               </div>
               <div className="text-3xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white mt-1">
                 {formatCount(filteredRecords.length)}
@@ -812,6 +837,17 @@ export default function App() {
               </div>
             </div>
           </div>
+
+          {/* Activated Daily by Date Dropdown & Live Daily Breakdown Strip */}
+          <DailyActivatedByDatePanel
+            records={joRecords}
+            selectedMonth={selectedMonth}
+            selectedVendorType={selectedVendorType}
+            selectedProvince={selectedProvince}
+            selectedPackage={selectedPackage}
+            activeDateFilter={cutoffDate}
+            onSelectDateFilter={setCutoffDate}
+          />
         </div>
 
         {loading ? (
