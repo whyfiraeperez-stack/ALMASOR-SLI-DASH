@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
   ChevronDown,
@@ -53,6 +53,31 @@ export interface DailyDateSummary {
   };
 }
 
+function createEmptyDaySummary(iso: string, label: string, month: string): DailyDateSummary {
+  return {
+    dateIso: iso,
+    dateLabel: label || iso,
+    monthActivated: month,
+    totalJOs: 0,
+    totalMrc: 0,
+    inhouseJOs: 0,
+    inhouseMrc: 0,
+    msaJOs: 0,
+    msaMrc: 0,
+    byProvince: {
+      ALBAY: { total: 0, inhouse: 0, msa: 0, fiberX: 0, sme: 0, bida: 0, s2s: 0 },
+      MASBATE: { total: 0, inhouse: 0, msa: 0, fiberX: 0, sme: 0, bida: 0, s2s: 0 },
+      SORSOGON: { total: 0, inhouse: 0, msa: 0, fiberX: 0, sme: 0, bida: 0, s2s: 0 },
+    },
+    byPackage: {
+      FIBERX: { total: 0, inhouse: 0, msa: 0 },
+      SME: { total: 0, inhouse: 0, msa: 0, mrc: 0 },
+      BIDA: { total: 0, inhouse: 0, msa: 0 },
+      S2S: { total: 0, inhouse: 0, msa: 0 },
+    },
+  };
+}
+
 export const DailyActivatedByDatePanel: React.FC<DailyActivatedByDatePanelProps> = ({
   records,
   selectedMonth,
@@ -64,50 +89,34 @@ export const DailyActivatedByDatePanel: React.FC<DailyActivatedByDatePanelProps>
 }) => {
   const [focusedDate, setFocusedDate] = useState<string>('');
   const [showAllDaysTable, setShowAllDaysTable] = useState<boolean>(false);
+  const latestSeenMaxDateRef = useRef<string>('');
+  const lastMonthRef = useRef<string>(selectedMonth);
 
-  // Filter records by selected Month, Province, Vendor Type, and Package (before date filter)
-  const scopedRecords = useMemo(() => {
-    return records.filter((r) => {
-      if (selectedMonth !== 'ALL' && r.monthActivated !== selectedMonth) return false;
-      if (selectedProvince !== 'ALL' && r.province !== selectedProvince) return false;
-      if (selectedVendorType !== 'ALL' && r.vendorType !== selectedVendorType) return false;
-      if (selectedPackage !== 'ALL' && r.packageType !== selectedPackage) return false;
-      return Boolean(r.closingDate);
-    });
-  }, [records, selectedMonth, selectedProvince, selectedVendorType, selectedPackage]);
-
-  // Group by closingDate (YYYY-MM-DD) sorted newest to oldest
+  // Group by closingDate (YYYY-MM-DD) sorted newest to oldest.
+  // First seed ALL dates present in the selectedMonth so no date ever goes missing when sub-filters are applied.
   const dailySummaries = useMemo<DailyDateSummary[]>(() => {
     const map = new Map<string, DailyDateSummary>();
 
-    for (const r of scopedRecords) {
+    for (const r of records) {
+      if (selectedMonth !== 'ALL' && r.monthActivated !== selectedMonth) continue;
+      const iso = r.closingDate;
+      if (!iso) continue;
+      if (!map.has(iso)) {
+        map.set(iso, createEmptyDaySummary(iso, r.closingDateRaw || iso, r.monthActivated));
+      }
+    }
+
+    for (const r of records) {
+      if (selectedMonth !== 'ALL' && r.monthActivated !== selectedMonth) continue;
+      if (selectedProvince !== 'ALL' && r.province !== selectedProvince) continue;
+      if (selectedVendorType !== 'ALL' && r.vendorType !== selectedVendorType) continue;
+      if (selectedPackage !== 'ALL' && r.packageType !== selectedPackage) continue;
       const iso = r.closingDate;
       if (!iso) continue;
 
       let item = map.get(iso);
       if (!item) {
-        item = {
-          dateIso: iso,
-          dateLabel: r.closingDateRaw || iso,
-          monthActivated: r.monthActivated,
-          totalJOs: 0,
-          totalMrc: 0,
-          inhouseJOs: 0,
-          inhouseMrc: 0,
-          msaJOs: 0,
-          msaMrc: 0,
-          byProvince: {
-            ALBAY: { total: 0, inhouse: 0, msa: 0, fiberX: 0, sme: 0, bida: 0, s2s: 0 },
-            MASBATE: { total: 0, inhouse: 0, msa: 0, fiberX: 0, sme: 0, bida: 0, s2s: 0 },
-            SORSOGON: { total: 0, inhouse: 0, msa: 0, fiberX: 0, sme: 0, bida: 0, s2s: 0 },
-          },
-          byPackage: {
-            FIBERX: { total: 0, inhouse: 0, msa: 0 },
-            SME: { total: 0, inhouse: 0, msa: 0, mrc: 0 },
-            BIDA: { total: 0, inhouse: 0, msa: 0 },
-            S2S: { total: 0, inhouse: 0, msa: 0 },
-          },
-        };
+        item = createEmptyDaySummary(iso, r.closingDateRaw || iso, r.monthActivated);
         map.set(iso, item);
       }
 
@@ -157,21 +166,30 @@ export const DailyActivatedByDatePanel: React.FC<DailyActivatedByDatePanelProps>
     }
 
     return Array.from(map.values()).sort((a, b) => b.dateIso.localeCompare(a.dateIso));
-  }, [scopedRecords]);
+  }, [records, selectedMonth, selectedProvince, selectedVendorType, selectedPackage]);
 
-  // Keep focusedDate synced with activeDateFilter or default to latest date in month
+  // Keep focusedDate synced with activeDateFilter, and automatically jump to the newest date
+  // whenever live Google Sheets data delivers a newer closing date than previously seen.
   useEffect(() => {
     if (activeDateFilter !== 'ALL') {
       setFocusedDate(activeDateFilter);
-    } else if (dailySummaries.length > 0) {
-      const exists = dailySummaries.some((d) => d.dateIso === focusedDate);
-      if (!exists) {
-        setFocusedDate(dailySummaries[0].dateIso);
-      }
-    } else {
-      setFocusedDate('');
+      return;
     }
-  }, [activeDateFilter, dailySummaries, focusedDate]);
+    if (dailySummaries.length === 0) {
+      setFocusedDate('');
+      return;
+    }
+
+    const newestIso = dailySummaries[0].dateIso;
+    const monthChanged = lastMonthRef.current !== selectedMonth;
+    const newerDateArrived = newestIso > latestSeenMaxDateRef.current;
+
+    if (monthChanged || newerDateArrived || !dailySummaries.some((d) => d.dateIso === focusedDate)) {
+      lastMonthRef.current = selectedMonth;
+      latestSeenMaxDateRef.current = newestIso;
+      setFocusedDate(newestIso);
+    }
+  }, [activeDateFilter, dailySummaries, focusedDate, selectedMonth]);
 
   const currentDaySummary = useMemo(() => {
     if (dailySummaries.length === 0) return null;

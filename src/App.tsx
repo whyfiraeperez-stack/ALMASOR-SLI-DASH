@@ -78,6 +78,8 @@ export default function App() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const hasLoadedRecordsRef = useRef<boolean>(false);
+  const hasLoadedLiveRef = useRef<boolean>(false);
+  const hasInitializedMonthRef = useRef<boolean>(false);
 
   // Keep <html> dark class synced
   useEffect(() => {
@@ -96,15 +98,28 @@ export default function App() {
     }, 4000);
   }, []);
 
-  const applyPayload = useCallback((data: LiveSheetPayload) => {
+  const applyPayload = useCallback((data: LiveSheetPayload, isLiveSource = false) => {
+    // Never let a static fallback overwrite already-loaded live Google Sheets data
+    if (!isLiveSource && hasLoadedLiveRef.current) {
+      return;
+    }
     if (Array.isArray(data.joRecords) && data.joRecords.length > 0) {
       hasLoadedRecordsRef.current = true;
+      if (isLiveSource) {
+        hasLoadedLiveRef.current = true;
+      }
       setJoRecords(data.joRecords);
-      const months = Array.from(new Set(data.joRecords.map((r) => r.monthActivated).filter(Boolean)));
-      if (data.reportingMonth && months.includes(data.reportingMonth)) {
-        setSelectedMonth(data.reportingMonth);
-      } else if (months.length > 0) {
-        setSelectedMonth(months[0]);
+      if (!hasInitializedMonthRef.current) {
+        const months = Array.from(
+          new Set(data.joRecords.map((r) => r.monthActivated).filter(Boolean))
+        );
+        if (data.reportingMonth && months.includes(data.reportingMonth)) {
+          setSelectedMonth(data.reportingMonth);
+          hasInitializedMonthRef.current = true;
+        } else if (months.length > 0) {
+          setSelectedMonth(months.includes('November') ? 'November' : months[0]);
+          hasInitializedMonthRef.current = true;
+        }
       }
     }
     if (data.targets) setTargets(data.targets);
@@ -137,46 +152,43 @@ export default function App() {
     async (forceRefresh = false) => {
       if (forceRefresh) setSyncing(true);
       try {
-        // Step 1: On initial boot, load bundled static snapshot (/live_sheets_cache.json) or /api/live-data immediately
-        // so Cloudflare Workers / Pages never starts with 0 records while live Google Sheet query is in flight.
-        if (!hasLoadedRecordsRef.current && !forceRefresh) {
-          const fastSnapshot =
-            (await fetchJsonSafely('/api/live-data')) ||
-            (await fetchJsonSafely('/live_sheets_cache.json'));
-          if (fastSnapshot) {
-            applyPayload(fastSnapshot);
-            setLoading(false);
-          }
-        }
-
-        // Step 2: Sync live directly from Google Sheets in the browser (works on Cloudflare Workers, Vercel, and AI Studio)
+        // Step 1: Fetch real-time data directly from Google Sheets in the browser (< 1s via CSV + CORS)
         try {
           const liveBrowserData = await syncLiveGoogleSheetsInBrowser(sliDailyPivot);
           if (liveBrowserData && liveBrowserData.joRecords.length > 0) {
-            applyPayload(liveBrowserData);
+            applyPayload(liveBrowserData, true);
             if (forceRefresh) {
+              const novCount = liveBrowserData.joRecords.filter(
+                (r) => r.monthActivated === selectedMonth
+              ).length;
               showNotice(
-                `Synchronized ${liveBrowserData.joRecords.length} activated JO records live from Google Sheets.`
+                `Real-time Google Sheet synced: ${novCount} ${selectedMonth} JOs (${liveBrowserData.joRecords.length} total JOs).`
               );
             }
             return;
           }
         } catch (browserSyncErr) {
-          console.warn('Direct browser GViz sync fallback:', browserSyncErr);
+          console.warn('Direct browser sync fallback to API:', browserSyncErr);
         }
 
-        // Step 3: Fallback to backend API or bundled static cache if direct browser sync was blocked
+        // Step 2: Try live server endpoint (/api/live-data)
         const endpoint = forceRefresh ? '/api/live-data?force=1' : '/api/live-data';
-        const apiOrStaticData =
-          (await fetchJsonSafely(endpoint)) ||
-          (await fetchJsonSafely('/live_sheets_cache.json'));
-
-        if (apiOrStaticData) {
-          applyPayload(apiOrStaticData);
+        const apiData = await fetchJsonSafely(endpoint);
+        if (apiData && apiData.joRecords.length > 0) {
+          applyPayload(apiData, true);
           if (forceRefresh) {
             showNotice(
-              `Synchronized ${apiOrStaticData.joRecords.length} activated JO records from Google Sheets.`
+              `Synchronized ${apiData.joRecords.length} activated JO records from Google Sheets.`
             );
+          }
+          return;
+        }
+
+        // Step 3: Last-resort offline fallback ONLY if no live records have been loaded yet
+        if (!hasLoadedLiveRef.current) {
+          const staticSnapshot = await fetchJsonSafely('/live_sheets_cache.json');
+          if (staticSnapshot) {
+            applyPayload(staticSnapshot, false);
           }
         }
       } catch (err: any) {
@@ -186,14 +198,14 @@ export default function App() {
         setSyncing(false);
       }
     },
-    [applyPayload, fetchJsonSafely, showNotice, sliDailyPivot]
+    [applyPayload, fetchJsonSafely, selectedMonth, showNotice, sliDailyPivot]
   );
 
   useEffect(() => {
     fetchLiveSheetData(false);
     const interval = setInterval(() => {
       fetchLiveSheetData(false);
-    }, 30_000);
+    }, 15_000);
     return () => clearInterval(interval);
   }, [fetchLiveSheetData]);
 
@@ -203,12 +215,28 @@ export default function App() {
     [joRecords]
   );
 
-  // Available closing dates and daily counts for the selected month (sorted newest to oldest)
+  // Available closing dates and daily counts for the selected month (sorted newest to oldest).
+  // First seed ALL dates present in the selectedMonth so no date ever disappears when sub-filters are applied.
   const dailyDateOptions = useMemo(() => {
     const map = new Map<
       string,
       { iso: string; label: string; total: number; inhouse: number; msa: number }
     >();
+
+    for (const r of joRecords) {
+      if (selectedMonth !== 'ALL' && r.monthActivated !== selectedMonth) continue;
+      if (!r.closingDate) continue;
+      if (!map.has(r.closingDate)) {
+        map.set(r.closingDate, {
+          iso: r.closingDate,
+          label: r.closingDateRaw || r.closingDate,
+          total: 0,
+          inhouse: 0,
+          msa: 0,
+        });
+      }
+    }
+
     for (const r of joRecords) {
       if (selectedMonth !== 'ALL' && r.monthActivated !== selectedMonth) continue;
       if (selectedProvince !== 'ALL' && r.province !== selectedProvince) continue;
