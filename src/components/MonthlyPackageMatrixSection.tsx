@@ -82,7 +82,7 @@ export const MonthlyPackageMatrixSection: React.FC<MonthlyPackageMatrixSectionPr
 
         {/* Interactive View Switcher */}
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg">
             {matrix.monthsPresent.map((m) => (
               <button
                 key={m}

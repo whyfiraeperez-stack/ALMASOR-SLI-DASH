@@ -110,14 +110,20 @@ export default function App() {
       }
       setJoRecords(data.joRecords);
       if (!hasInitializedMonthRef.current) {
-        const months = Array.from(
+        const monthsWithData = Array.from(
           new Set(data.joRecords.map((r) => r.monthActivated).filter(Boolean))
         );
-        if (data.reportingMonth && months.includes(data.reportingMonth)) {
+        if (data.reportingMonth && monthsWithData.includes(data.reportingMonth)) {
           setSelectedMonth(data.reportingMonth);
           hasInitializedMonthRef.current = true;
-        } else if (months.length > 0) {
-          setSelectedMonth(months.includes('November') ? 'November' : months[0]);
+        } else if (monthsWithData.includes('December')) {
+          setSelectedMonth('December');
+          hasInitializedMonthRef.current = true;
+        } else if (monthsWithData.includes('November')) {
+          setSelectedMonth('November');
+          hasInitializedMonthRef.current = true;
+        } else if (monthsWithData.length > 0) {
+          setSelectedMonth(monthsWithData[monthsWithData.length - 1]);
           hasInitializedMonthRef.current = true;
         }
       }

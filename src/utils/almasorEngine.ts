@@ -332,11 +332,10 @@ export function computeMonthlyPackageMatrix(records: JORecord[]): ProvincePackag
     if (r.monthActivated) monthSet.add(r.monthActivated);
   });
 
-  const monthsPresent = MONTHS_ORDER.filter((m) => monthSet.has(m));
+  const monthsPresent = [...MONTHS_ORDER];
   monthSet.forEach((m) => {
     if (!monthsPresent.includes(m)) monthsPresent.push(m);
   });
-  if (monthsPresent.length === 0) monthsPresent.push('November');
 
   const createEmptyCell = () => ({
     FIBERX: 0,
